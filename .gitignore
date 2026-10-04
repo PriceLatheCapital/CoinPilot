@@ -9,3 +9,15 @@ logs/
 .idea/
 .vscode/
 data/
+
+# --- CoinPilot package (secrets, state, runtime output) ---
+CoinPilot/config_files/accounts/*credentials*.json
+CoinPilot/config_files/accounts/*risk_config.json
+!CoinPilot/config_files/accounts/*.example.json
+CoinPilot/config_files/telegram_config.json
+CoinPilot/config_files/strategy_overrides.json
+CoinPilot/config_files/*.bak
+CoinPilot/client_manager/state/
+CoinPilot/live_data/
+CoinPilot/logs/
+CoinPilot/strategies_data/

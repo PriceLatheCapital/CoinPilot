@@ -1,0 +1,5 @@
+{
+  "bot_token": "123456:replace-me",
+  "signals_chat_id": "-100replace-me",
+  "alerts_chat_id": "-100replace-me"
+}

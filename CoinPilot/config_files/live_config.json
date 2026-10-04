@@ -1,0 +1,20 @@
+{
+  "account_id": "master",
+  "symbols": ["BTCUSD"],
+  "strategies": {
+    "ema_segment": { "enabled": true, "execution": "signal" }
+  },
+  "telegram_signals": true,
+  "telegram_alerts": true,
+  "copy_to_clients": false,
+  "sizing_capital_override": null,
+  "max_contracts_per_order": 1000,
+  "order_fill_timeout_sec": 15,
+  "flatten_time_utc": null,
+  "trading_day_reset_utc": "00:00",
+  "history_days": 60,
+  "candle_close_delay_seconds": 3,
+  "api_lag_seconds": 2,
+  "max_signal_age_minutes": 2,
+  "feed_stale_alert_sec": 150
+}
