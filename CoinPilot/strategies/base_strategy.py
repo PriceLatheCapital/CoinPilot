@@ -75,4 +75,9 @@ class BaseStrategy:
                 "signal_id": (order.get("analysis") or {}).get("signal_id"),
             }
         else:
-            self.positions.pop(symbol, None)
+            pos = self.positions.get(symbol)
+            left = (pos or {}).get("size", 0) - result.get("size", 0)
+            if pos is not None and float(order.get("exit_fraction", 1.0)) < 1 and left > 0:
+                pos["size"] = left          # partial close: the rest stays open
+            else:
+                self.positions.pop(symbol, None)

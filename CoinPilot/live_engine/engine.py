@@ -326,7 +326,11 @@ class LiveEngine:
             "heartbeat": dt.datetime.now(dt.timezone.utc).isoformat(),
             "running": True,
             "strategies": {sid: {"enabled": True, "execution": self.cfg.execution(sid),
-                                 "blocked": s.blocked_reason, "books": list(self.gateways[sid].books)}
+                                 "blocked": s.blocked_reason, "books": list(self.gateways[sid].books),
+                                 "open": len(s.positions),
+                                 # armed = a confirmed signal waiting for its 1m breakout
+                                 "armed": sum(1 for st in (getattr(s, "state", None) or {}).values()
+                                              if getattr(st, "waiting", None))}
                            for sid, s in self.strategies.items()},
             "positions": positions,
             "last_bar": {k: str(v) for k, v in self.last_bar.items()},

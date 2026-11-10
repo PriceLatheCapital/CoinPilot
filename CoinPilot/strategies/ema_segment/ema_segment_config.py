@@ -14,16 +14,16 @@ ema_segment_config_dict = {
         "min_red_candles": 5,
         "breakout_buffer": 0.0,
         "ema50_tolerance_points": 20.0,
-        # --- stop / target (points = USD on BTCUSD) ---
-        "sl_ema5_buffer_points": 20.0,    # stop sits this far beyond the 5m EMA200
-        "sl_min_points": 300.0,           # stop distance clamped to 300..500
+        # --- stop (points = USD on BTCUSD) ---
+        "sl_ema5_buffer_points": 20.0,    # stop sits this far beyond the 5m EMA200 ...
+        "sl_min_points": 300.0,           # ... its distance R clamped to 300..500
         "sl_max_points": 500.0,
-        "reward_risk_ratio": 3.5,         # final target = 3.5 x risk ...
-        "tp_min_points": 1000.0,          # ... but at least 1000 points
-        "tp_max_points": 2000.0,          # ... and at most 2000 points
-        # --- trailing exit ---
-        "trail_activate_points": 1000.0,  # once price has moved this far in favour,
-        "trail_ema": "EMA9",              # exit on a 5m close beyond the 5m EMA9
+        # --- exits: scale out ---
+        "partial_exit_r": 1.5,            # at 1.5R book ...
+        "partial_exit_fraction": 0.5,     # ... 50% of the position, then stop -> cost (entry)
+        "reward_risk_ratio": 2.5,         # the rest exits at 2.5R
+        "tp_min_points": 0.0,             # no floor / cap on the final target
+        "tp_max_points": None,
         # --- order ---
         "leverage": 10,
     },

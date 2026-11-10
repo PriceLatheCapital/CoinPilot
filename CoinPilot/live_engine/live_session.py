@@ -31,6 +31,9 @@ from strategy_manager.symbol_context_manager import SymbolContextManager
 
 log = logging.getLogger("live.session")
 BOOK_BROKERS = {"paper": "DeltaTestnet", "live": "DeltaProduction"}
+# Delta wallet fields shown on the dashboard (no ids, no user data)
+WALLET_KEYS = ("asset_symbol", "balance", "available_balance", "position_margin", "order_margin",
+               "blocked_margin", "commission", "unrealized_pnl")
 
 
 def setup_logging():
@@ -76,6 +79,8 @@ class LiveSession:
         self.engine = None
         self._last_publish = 0.0
         self._stale_alerted = False
+        self._accounts = {}
+        self._accounts_at = 0.0
 
     # ---- capital: one pool per book, re-pinned explicitly each trading day ----
     def _balance_fn(self, mode, client):
@@ -145,12 +150,47 @@ class LiveSession:
         return self.engine
 
     # ---- loop ----
+    def account_balances(self, max_age=30):
+        """Per book: what sizing sees (available balance) + Delta's wallet rows.
+        Delta is asked at most every `max_age` seconds; errors are reported, never raised."""
+        if time.time() - self._accounts_at < max_age and self._accounts:
+            return self._accounts
+        out = {}
+        for mode, fn in getattr(self, "balance_fns", {}).items():
+            row = {"account": BOOK_ACCOUNTS[mode], "mode": mode, "currency": "USD",
+                   "source": "risk config" if mode == "signal" else "Delta"}
+            if self.cfg.get("sizing_capital_override"):
+                row["source"] = "sizing_capital_override"
+            try:
+                row["sizing_balance"] = float(fn())
+            except Exception as e:
+                row["error"] = str(e)
+            client = self.exchange.get(mode, (None, None))[0]
+            if client is not None:
+                row["environment"] = client.env_label
+                try:
+                    row["wallets"] = [{k: w.get(k) for k in WALLET_KEYS if k in w}
+                                      for w in client.get_wallets() or []
+                                      if float(w.get("balance") or 0) or float(w.get("available_balance") or 0)]
+                except Exception as e:
+                    row["error"] = str(e)
+            out[mode] = row
+        self._accounts, self._accounts_at = out, time.time()
+        return out
+
     def publish(self, force=False):
         if force or time.time() - self._last_publish >= 5:
             extra = {"feed_age_sec": self.feed.seconds_since_update(),
-                     "environments": {m: c.env_label for m, (c, _) in self.exchange.items()}}
+                     "environments": {m: c.env_label for m, (c, _) in self.exchange.items()},
+                     "ltp": {s: self.feed.ltp(s) for s in self.cfg.get("symbols", ["BTCUSD"])},
+                     "accounts": self.account_balances()}
             try:
-                extra["manual_positions"] = self.engine.reconcile_exchange()
+                extra["manual_positions"] = manual = self.engine.reconcile_exchange()
+                for rows in manual.values():          # prices for uPnL of hand-opened positions
+                    for pos in rows:
+                        sym = pos.get("product_symbol") or (pos.get("product") or {}).get("symbol")
+                        if sym and sym not in extra["ltp"]:
+                            extra["ltp"][sym] = self.feed.ltp(sym)
             except Exception as e:
                 log.debug("manual positions: %s", e)
             self.engine.snapshot(extra)

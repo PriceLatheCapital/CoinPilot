@@ -11,22 +11,22 @@ live engine call the exact same code:
                            beyond the signal candle's high/low (+buffer)
                            triggers the entry on that minute
 
-Stop / target (strategy_utils.compute_point_bracket_levels): stop just
-beyond the 5-minute EMA200 (+buffer points), its distance clamped to
-sl_min_points..sl_max_points (300..500); final target = reward_risk_ratio x
-risk (3.5R), at least tp_min_points (1000), at most tp_max_points (2000).
-The entry price is the confirming 1m close -- the old bot sent a market order
-at that moment too.
+Stop (strategy_utils.compute_point_bracket_levels): just beyond the 5-minute
+EMA200 (+buffer points), its distance R clamped to sl_min_points..sl_max_points
+(300..500). The entry price is the confirming 1m close -- the old bot sent a
+market order at that moment too.
 
-Exits:
-  * stop / final target, checked on every 1m bar by
-    strategy_exits_bt.check_sl_tp (backtest + signal mode); in paper/live the
-    exchange bracket enforces them.
-  * trailing: once price has gone trail_activate_points (1000) in favour since
-    entry, a 5m bar that CLOSES beyond the 5m EMA9 (below for a long, above for
-    a short) exits at that close. Activation is worked out from the 1m bars
-    since entry, so it survives a restart. In paper/live this exit is a
-    reduce-only market close sent by the engine.
+Exits (strategy_exits_bt.check_scale_out, checked on every closed 1m bar --
+the same call in the backtest and in the live engine, every mode):
+  * stop: the whole position at the stop.
+  * partial: at partial_exit_r (1.5R) close partial_exit_fraction (50%), then
+    move the stop on the rest to cost (the entry price, fees not included).
+  * final target: the rest at reward_risk_ratio (2.5R).
+The partial level comes from entry + the ORIGINAL stop and whether it already
+happened is read from the 1m bars since entry, so it survives a restart. In
+paper/live the exchange bracket still holds the original stop and the 2.5R
+target; the partial and the stop at cost are reduce-only market closes sent
+by the engine.
 
 parity: live_engine/tests/test_strategy_parity.py runs this class over
 history and checks it finds exactly the signals generate_signals() finds.
@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from strategies.base_strategy import BaseStrategy
-from strategies.strategy_exits_bt import check_sl_tp
+from strategies.strategy_exits_bt import check_scale_out
 from strategies.strategy_utils import compute_point_bracket_levels
 
 FIFTEEN = pd.Timedelta(minutes=15)
@@ -164,41 +164,47 @@ class EmaSegmentStrategy(BaseStrategy):
         bar = self.ctx[symbol].minute_bar(minute)
         pos = self.positions.get(symbol)
         if pos is not None and minute > pos["entry_time_bar"]:
-            hit = check_sl_tp(pos, bar)
-            if hit is None:
-                hit = self._trailing_exit(symbol, minute, pos)
-            if hit is not None:
-                price, reason = hit
-                self.send_order({
-                    "symbol": symbol, "side": "SELL" if pos["side"] == "Long" else "BUY", "intent": "close",
-                    "price": price, "bar_time": minute, "reason": reason, "order_type": "MARKET",
-                })
+            self._manage_exits(symbol, minute, bar, pos)
         self._check_armed_entry(symbol, minute, bar)
 
-    def _trailing_exit(self, symbol, minute, pos):
-        """On a 5m close: if the trade has been trail_activate_points in profit,
-        exit when that 5m bar closed beyond the 5m EMA9."""
-        ctx = self.ctx[symbol]
-        if not ctx.closes_bar("5m", minute):
-            return None
+    def _exit_plan(self, symbol, minute, pos):
+        """Fill in the partial-target fields of an open position. Built from entry and
+        the ORIGINAL stop, so a position restored after a restart gets the same plan;
+        whether the partial already happened is read from the 1m bars since entry."""
+        if "partial_tp" in pos:
+            return
         cfg = self.symbol_config(symbol)
-        since_entry = ctx.frame("1m", minute).loc[pos["entry_time_bar"]:].iloc[1:]
-        if since_entry.empty:
-            return None
         entry = float(pos["entry_price"])
-        if pos["side"] == "Long":
-            best_move = float(since_entry["high"].max()) - entry
-        else:
-            best_move = entry - float(since_entry["low"].min())
-        if best_move < cfg["trail_activate_points"]:
-            return None
-        five = ctx.last_bar("5m", minute)
-        if five is None or pd.isna(five[cfg["trail_ema"]]):
-            return None
-        close, trail = float(five["close"]), float(five[cfg["trail_ema"]])
-        if (pos["side"] == "Long" and close < trail) or (pos["side"] == "Short" and close > trail):
-            return close, "trailing_ema9"
-        return None
+        risk = abs(entry - float(pos["sl"]))
+        sign = 1 if pos["side"] == "Long" else -1
+        pos["risk_points"] = risk
+        pos["partial_tp"] = entry + sign * cfg["partial_exit_r"] * risk
+        before = self.ctx[symbol].frame("1m", minute).loc[pos["entry_time_bar"]:minute].iloc[1:-1]
+        best = (before["high"].max() - entry) if sign > 0 else (entry - before["low"].min())
+        pos["partial_done"] = bool(len(before)) and float(best) >= cfg["partial_exit_r"] * risk
+        if pos["partial_done"]:
+            pos["sl"] = entry
+
+    def _manage_exits(self, symbol, minute, bar, pos):
+        cfg = self.symbol_config(symbol)
+        self._exit_plan(symbol, minute, pos)
+        close_side = "SELL" if pos["side"] == "Long" else "BUY"
+        for price, reason, kind in check_scale_out(pos, bar):
+            order = {"symbol": symbol, "side": close_side, "intent": "close", "price": price,
+                     "bar_time": minute, "reason": reason, "order_type": "MARKET"}
+            if kind == "partial":
+                order["exit_fraction"] = cfg["partial_exit_fraction"]
+                res = self.send_order(order)
+                # the rule holds even if the position was too small to split (1 contract)
+                pos["partial_done"] = True
+                pos["sl"] = float(pos["entry_price"])
+                self.note(minute, "stop_moved", f"{symbol} stop moved to cost {pos['sl']:.2f}",
+                          partial_status=res.get("status"))
+                if symbol not in self.positions:
+                    return
+            else:
+                self.send_order(order)
+                return
 
     def _check_armed_entry(self, symbol, minute, bar):
         st = self.state[symbol]
@@ -250,7 +256,7 @@ class EmaSegmentStrategy(BaseStrategy):
             buffer_points=cfg["sl_ema5_buffer_points"],
             sl_min_points=cfg["sl_min_points"], sl_max_points=cfg["sl_max_points"],
             reward_risk_ratio=cfg["reward_risk_ratio"],
-            tp_min_points=cfg["tp_min_points"], tp_max_points=cfg.get("tp_max_points"),
+            tp_min_points=cfg.get("tp_min_points") or 0.0, tp_max_points=cfg.get("tp_max_points"),
         )
         signal.update(order_stop_loss=levels.stop_loss, order_take_profit=levels.take_profit,
                       ema200_5m=float(ema200_5m), order_ref_price=fill_ref_price)
